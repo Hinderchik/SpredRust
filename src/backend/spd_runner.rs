@@ -246,6 +246,27 @@ fn validate_template_file_name(name: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
+/// Ищет FDL/exploit по имени в списке каталогов (для тестов).
+pub fn find_fdl_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    if validate_template_file_name(name, "FDL").is_err() {
+        return None;
+    }
+    let trimmed = name.trim();
+    for dir in dirs {
+        let candidate = dir.join(trimmed);
+        if candidate.is_file() {
+            return Some(absolutize(&candidate));
+        }
+    }
+    None
+}
+
+/// Ищет FDL/exploit по имени в стандартных каталогах без выдачи ошибок.
+pub fn find_fdl(template_id: &str, name: &str) -> Option<PathBuf> {
+    let dirs = fdl_search_dirs(template_id);
+    find_fdl_in(name, &dirs)
+}
+
 fn locate_fdl_file(
     override_path: Option<&Path>,
     name: &str,
@@ -1236,7 +1257,10 @@ mod tests {
         let dir = temp_dir("stop");
         let plan = SpdPlan {
             program: PathBuf::from("/bin/sh"),
-            args: vec![OsString::from("-c"), OsString::from("echo started; sleep 30")],
+            args: vec![
+                OsString::from("-c"),
+                OsString::from("echo started; exec sleep 30"),
+            ],
             cwd: dir.clone(),
             label: "Стоп".to_string(),
         };

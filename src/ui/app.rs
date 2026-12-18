@@ -1,5 +1,6 @@
 use crate::backend::{
     self,
+    downloads::{self, AssetSyncOutcome},
     pac_parser::{self, PacCrcReport, PacEntry, PacInfo},
     spd_runner::{
         self, FdlOverrides, LogStream, ProgressTracker, ResolvedFdl, RunningProcess, SpdEvent,
@@ -161,6 +162,11 @@ enum BgEvent {
     FlashFailed(String),
     RulesInstalled(Result<String, String>),
     UsbChecked(udev::UsbAccessReport),
+    AssetsSynced {
+        template_id: Option<String>,
+        outcome: AssetSyncOutcome,
+    },
+    LogLines(Vec<(LogKind, String)>),
 }
 
 // ---------------------------------------------------------------------------
@@ -176,6 +182,7 @@ pub struct SpredRustApp {
     templates: Vec<DeviceTemplate>,
     template_source: Option<TemplateSource>,
     templates_loading: bool,
+    assets_syncing: bool,
     search: String,
     selected_template: Option<String>,
 
@@ -232,6 +239,7 @@ impl SpredRustApp {
             templates,
             template_source: source,
             templates_loading: false,
+            assets_syncing: false,
             search: String::new(),
             selected_template: None,
             fdl_overrides: FdlOverrides::default(),
@@ -346,6 +354,7 @@ impl SpredRustApp {
         }
         self.selected_template = Some(id);
         self.on_template_changed();
+        self.start_assets_sync_for_current();
     }
 
     fn on_template_changed(&mut self) {
@@ -446,6 +455,68 @@ impl SpredRustApp {
                 messages: outcome.messages,
             });
         });
+    }
+
+    fn start_assets_sync_for_all(&mut self) {
+        if self.assets_syncing {
+            return;
+        }
+        let templates = self.templates.clone();
+        if templates.is_empty() {
+            return;
+        }
+        self.assets_syncing = true;
+        let tx = self.bg_tx.clone();
+        let client = self.client.clone();
+        let base_url = templates_sync::repo_base_url();
+        self.handle.spawn(async move {
+            let outcome = downloads::ensure_assets_for_templates(&client, &base_url, &templates).await;
+            let _ = tx.send(BgEvent::AssetsSynced {
+                template_id: None,
+                outcome,
+            });
+        });
+    }
+
+    /// Запускает загрузку недостающих `spd_dump`/FDL для выбранной модели.
+    /// Возвращает `true`, если фоновая задача действительно запущена.
+    fn start_assets_sync_for_current(&mut self) -> bool {
+        if self.assets_syncing {
+            return false;
+        }
+        let Some(template) = self.current_template().cloned() else {
+            return false;
+        };
+        let already_ready =
+            self.fdl_resolved.is_some() && spd_runner::find_spd_dump().is_ok();
+        if already_ready {
+            return false;
+        }
+        self.assets_syncing = true;
+        let overrides = self.fdl_overrides.clone();
+        let tx = self.bg_tx.clone();
+        let client = self.client.clone();
+        let base_url = templates_sync::repo_base_url();
+        let template_id = template.id.clone();
+        self.handle.spawn(async move {
+            let outcome =
+                downloads::ensure_assets_for_template(&client, &base_url, &template, &overrides)
+                    .await;
+            let _ = tx.send(BgEvent::AssetsSynced {
+                template_id: Some(template_id),
+                outcome,
+            });
+        });
+        true
+    }
+
+    fn log_asset_outcome(&mut self, outcome: &AssetSyncOutcome) {
+        for message in &outcome.messages {
+            self.push_log(LogKind::System, message.clone());
+        }
+        for error in &outcome.errors {
+            self.push_log(LogKind::Warn, format!("Автозагрузка: {error}"));
+        }
     }
 
     fn start_usb_check(&mut self) {
@@ -566,6 +637,32 @@ impl SpredRustApp {
                 } else {
                     self.selected_template = self.templates.first().map(|t| t.id.clone());
                     self.on_template_changed();
+                }
+                self.start_assets_sync_for_all();
+            }
+            BgEvent::AssetsSynced {
+                template_id,
+                outcome,
+            } => {
+                self.assets_syncing = false;
+                self.log_asset_outcome(&outcome);
+                let applies = template_id
+                    .as_deref()
+                    .map(|id| self.selected_template.as_deref() == Some(id))
+                    .unwrap_or(true);
+                if applies {
+                    self.refresh_fdl();
+                }
+                if self.fdl_resolved.is_none() && outcome.is_ok() {
+                    self.push_log(
+                        LogKind::Warn,
+                        "После автозагрузки FDL всё ещё не найдены.".to_string(),
+                    );
+                }
+            }
+            BgEvent::LogLines(lines) => {
+                for (kind, text) in lines {
+                    self.push_log(kind, text);
                 }
             }
             BgEvent::PacParsed { path, result } => {
@@ -895,22 +992,40 @@ impl SpredRustApp {
         if self.fdl_resolved.is_none() {
             self.refresh_fdl();
         }
-        let Some(fdl) = self.fdl_resolved.clone() else {
-            let reason = self
-                .fdl_error
-                .clone()
-                .unwrap_or_else(|| "файлы FDL не найдены".to_string());
-            self.push_log(LogKind::Error, format!("FDL не готовы: {reason}"));
-            return;
-        };
-
-        let program = match spd_runner::find_spd_dump() {
-            Ok(program) => program,
-            Err(err) => {
-                self.push_log(LogKind::Error, format!("{err:#}"));
-                return;
+        let fdl_opt = self.fdl_resolved.clone();
+        let program_res = spd_runner::find_spd_dump();
+        if fdl_opt.is_none() || program_res.is_err() {
+            if fdl_opt.is_none() {
+                let reason = self
+                    .fdl_error
+                    .clone()
+                    .unwrap_or_else(|| "файлы FDL не найдены".to_string());
+                self.push_log(LogKind::Warn, format!("FDL не готовы: {reason}"));
             }
-        };
+            if let Err(err) = &program_res {
+                self.push_log(LogKind::Warn, format!("{err:#}"));
+            }
+            let started = self.start_assets_sync_for_current();
+            if started {
+                self.push_log(
+                    LogKind::System,
+                    "Недостающие spd_dump/FDL скачиваются из SpredRust-repository. После загрузки нажмите «Бэкап NVRAM» ещё раз.".to_string(),
+                );
+            } else if self.assets_syncing {
+                self.push_log(
+                    LogKind::System,
+                    "spd_dump/FDL уже скачиваются из SpredRust-repository, подождите.".to_string(),
+                );
+            } else {
+                self.push_log(
+                    LogKind::Error,
+                    "Не удалось запустить автозагрузку spd_dump/FDL.".to_string(),
+                );
+            }
+            return;
+        }
+        let Some(fdl) = fdl_opt else { return };
+        let Ok(program) = program_res else { return };
         let Some(dir) = self.backup_dir.clone() else {
             self.push_log(
                 LogKind::Error,
@@ -1065,7 +1180,26 @@ impl SpredRustApp {
 
         let tx = self.bg_tx.clone();
         let handle = self.handle.clone();
+        let client = self.client.clone();
+        let base_url = templates_sync::repo_base_url();
         handle.spawn(async move {
+            let _ = tx.send(BgEvent::FlashProgress {
+                text: "Проверка spd_dump и FDL в репозитории…".to_string(),
+                fraction: 0.0,
+            });
+            let assets =
+                downloads::ensure_assets_for_template(&client, &base_url, &template_bg, &overrides)
+                    .await;
+            if !assets.messages.is_empty() || !assets.errors.is_empty() {
+                let mut lines: Vec<(LogKind, String)> = Vec::new();
+                for message in assets.messages {
+                    lines.push((LogKind::System, message));
+                }
+                for error in assets.errors {
+                    lines.push((LogKind::Warn, format!("Автозагрузка: {error}")));
+                }
+                let _ = tx.send(BgEvent::LogLines(lines));
+            }
             let tx_progress = tx.clone();
             let cancel_bg = cancel.clone();
             let label_bg = label.clone();
@@ -1544,7 +1678,7 @@ impl SpredRustApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(format!(
-                                            "FDL не найдены: {err}\nПоложите файлы в {} или выберите вручную ниже.",
+                                            "FDL не найдены: {err}\nФайлы скачиваются из SpredRust-repository в {}; можно также выбрать их вручную ниже.",
                                             backend::display_path(&backend::fdl_dir())
                                         ))
                                         .color(COL_ERR),
@@ -1615,6 +1749,30 @@ impl SpredRustApp {
                         self.push_log(LogKind::Success, "FDL найдены и проверены.".to_string());
                     } else if let Some(err) = self.fdl_error.clone() {
                         self.push_log(LogKind::Error, format!("FDL не готовы: {err}"));
+                    }
+                }
+                if ui
+                    .add_enabled(!self.assets_syncing, Button::new("Скачать spd_dump и FDL"))
+                    .on_hover_text(
+                        "Скачать недостающие spd_dump и FDL из SpredRust-repository (второй репозиторий)",
+                    )
+                    .clicked()
+                {
+                    if self.start_assets_sync_for_current() {
+                        self.push_log(
+                            LogKind::System,
+                            "Скачиваю недостающие spd_dump/FDL из SpredRust-repository…".to_string(),
+                        );
+                    } else if self.assets_syncing {
+                        self.push_log(
+                            LogKind::System,
+                            "Загрузка spd_dump/FDL уже идёт.".to_string(),
+                        );
+                    } else {
+                        self.push_log(
+                            LogKind::Success,
+                            "spd_dump и FDL для этой модели уже на месте.".to_string(),
+                        );
                     }
                 }
             });
@@ -2124,6 +2282,9 @@ impl SpredRustApp {
                 if self.preparing_flash {
                     ui.spinner();
                     ui.label(RichText::new("Подготовка…").color(COL_TEXT_DIM));
+                } else if self.assets_syncing {
+                    ui.spinner();
+                    ui.label(RichText::new("Загрузка spd_dump/FDL…").color(COL_TEXT_DIM));
                 } else if self.running.is_some() {
                     ui.spinner();
                     ui.label(

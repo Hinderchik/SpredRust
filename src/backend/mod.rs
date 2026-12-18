@@ -1,6 +1,7 @@
 use directories::ProjectDirs;
 use std::path::PathBuf;
 
+pub mod downloads;
 pub mod pac_parser;
 pub mod spd_runner;
 pub mod templates_sync;
