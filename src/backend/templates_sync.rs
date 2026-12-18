@@ -451,7 +451,7 @@ mod tests {
         let dir = temp_dir("fallback");
         let outcome = refresh_templates_in(&client, "http://127.0.0.1:9/nope", &dir).await;
         assert_eq!(outcome.source, TemplateSource::Builtin);
-        assert_eq!(outcome.templates.len(), 3);
+        assert_eq!(outcome.templates.len(), fallback_templates().len());
         assert!(outcome.templates.iter().any(|t| t.brom == BromStatus::ExploitNeeded));
         assert!(outcome.messages.iter().any(|m| m.contains("встроенные")));
         let _ = std::fs::remove_dir_all(&dir);

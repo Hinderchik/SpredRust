@@ -465,6 +465,67 @@ pub fn fallback_templates() -> Vec<DeviceTemplate> {
         source_url: Some("https://github.com/Hinderchik/SpredRust-repository".to_string()),
     };
 
+    let realme = DeviceTemplate {
+        id: "realme-note-50".to_string(),
+        name: "Realme Note 50 (RMX3834)".to_string(),
+        brand: "Realme".to_string(),
+        soc: "T612".to_string(),
+        hwcode: None,
+        brom: BromStatus::Guaranteed,
+        fdl: FdlInfo {
+            fdl1: "fdl1-sign.bin".to_string(),
+            fdl2: "fdl2-sign.bin".to_string(),
+            fdl1_addr: DEFAULT_FDL1_ADDR,
+            fdl2_addr: DEFAULT_FDL2_ADDR,
+            fdl1_sha256: None,
+            fdl2_sha256: None,
+            exec_addr: None,
+            custom_exec: None,
+        },
+        instructions: vec![
+            "Полностью выключите телефон.".to_string(),
+            "Зажмите Vol+ и Vol− и подключите USB-кабель к ПК — устройство появится как Unisoc (VID 1782).".to_string(),
+            "Используются подписанные FDL fdl1-sign.bin и fdl2-sign.bin (без обхода подписи и exec_addr).".to_string(),
+            "Перед прошивкой сделайте бэкап NVRAM, затем выбирайте образы разделов и прошивайте.".to_string(),
+        ],
+        notes: vec![
+            "FDL (fdl1-sign.bin, fdl2-sign.bin) ищутся в ~/.local/share/spredrust/fdl/, ~/fdl/ и домашнем каталоге.".to_string(),
+            "Адреса FDL 0x65000800 / 0x9efffe00 проверены на Realme Note 50 (RMX3834, UMS9230/T612).".to_string(),
+            "Прошивка vendor_boot/boot проверена на RMX3834; перед прошивкой обязательно сохраните nvitem, prodnv и l_*nv разделы.".to_string(),
+        ],
+        backup_partitions: vec![
+            "miscdata".to_string(),
+            "misc".to_string(),
+            "persist".to_string(),
+            "calinv".to_string(),
+            "ocdt_a".to_string(),
+            "ocdt_b".to_string(),
+            "l_fixnv1_a".to_string(),
+            "l_fixnv2_a".to_string(),
+            "l_fixnv1_b".to_string(),
+            "l_fixnv2_b".to_string(),
+            "l_runtimenv1".to_string(),
+            "l_runtimenv2".to_string(),
+            "l_modem_a".to_string(),
+            "l_modem_b".to_string(),
+            "l_deltanv_a".to_string(),
+            "l_deltanv_b".to_string(),
+        ],
+        flash_partitions: vec![
+            "boot_a".to_string(),
+            "boot_b".to_string(),
+            "vendor_boot_a".to_string(),
+            "vendor_boot_b".to_string(),
+            "init_boot_a".to_string(),
+            "init_boot_b".to_string(),
+            "dtbo_a".to_string(),
+            "dtbo_b".to_string(),
+            "vbmeta_a".to_string(),
+            "vbmeta_b".to_string(),
+        ],
+        source_url: Some("https://github.com/Hinderchik/SpredRust-repository".to_string()),
+    };
+
     let nokia = DeviceTemplate {
         id: "nokia-g21".to_string(),
         name: "Nokia G21 (TA-1418)".to_string(),
@@ -501,7 +562,7 @@ pub fn fallback_templates() -> Vec<DeviceTemplate> {
         source_url: Some("https://github.com/Hinderchik/SpredRust-repository".to_string()),
     };
 
-    [tecno, samsung, nokia]
+    [tecno, samsung, realme, nokia]
         .into_iter()
         .filter_map(DeviceTemplate::normalized)
         .collect()
@@ -676,9 +737,25 @@ mod tests {
     }
 
     #[test]
+    fn realme_note_50_uses_signed_fdl_without_exploit() {
+        let templates = fallback_templates();
+        let realme = templates
+            .iter()
+            .find(|t| t.id == "realme-note-50")
+            .expect("шаблон realme-note-50");
+        assert_eq!(realme.brom, BromStatus::Guaranteed);
+        assert_eq!(realme.fdl.fdl1, "fdl1-sign.bin");
+        assert_eq!(realme.fdl.fdl2, "fdl2-sign.bin");
+        assert!(realme.fdl.exec_addr.is_none());
+        assert!(realme.fdl.custom_exec.is_none());
+        assert!(realme.backup_partition_names().contains(&"prodnv".to_string()));
+        assert!(realme.flash_partitions.iter().any(|p| p == "vendor_boot_a"));
+    }
+
+    #[test]
     fn fallback_is_valid_and_contains_critical_partitions() {
         let templates = fallback_templates();
-        assert_eq!(templates.len(), 3);
+        assert_eq!(templates.len(), 4);
         for template in &templates {
             let parts = template.backup_partition_names();
             assert_eq!(&parts[0], "nvitem");
