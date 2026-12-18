@@ -1,5 +1,7 @@
 # SpredRust — Unisoc Flasher
 
+[![Build](https://github.com/Hinderchik/SpredRust/actions/workflows/build.yml/badge.svg)](https://github.com/Hinderchik/SpredRust/actions/workflows/build.yml)
+
 GUI-утилита для Linux (Rust + `eframe`/`egui` + `tokio`), которая помогает
 делать резервные копии NVRAM и прошивать смартфоны на чипах **Unisoc /
 Spreadtrum** (T606, T612 и другие) через BROM-режим и внешний загрузчик
